@@ -88,3 +88,18 @@ States: pending, active, idle, blocked, done, failed. Legacy working means activ
 - Never log private reasoning, hidden prompts/instructions, credentials, personal records or secret file contents. Respect the user's scope and confidentiality.
 - The dashboard only receives events voluntarily recorded through this Python CLI on the same Windows computer. Remote agents need authorized local access. Messages are polled; the dashboard is not an automatic monitor.
 - The service is read-only over HTTP, bound to localhost. Search and reveal act on local records only. No external networks or pop-out windows are required.
+
+## Report actual agent model and runtime
+
+When registering, include the model name, reasoning effort, provider, or runtime **only when the host/user has supplied or verified the actual value**. These fields are optional; leave unknown fields empty so the dashboard shows Not reported. Do not guess from agent name or assignment. Example placeholders (replace with actual values):
+
+    python $floors init --id nova-a7f3 --name "Nova" --purpose "Design UI" --emoji "🎨" --project my-project --model "ACTUAL model name" --reasoning "actual effort" --provider "actual provider" --runtime "actual runtime"
+
+For an existing agent, inspect or correct metadata without duplicating registration:
+
+    python $floors agent-meta --id nova-a7f3
+    python $floors agent-meta --id nova-a7f3 --model "ACTUAL model name" --reasoning "actual effort"
+    python $floors agent-meta --id nova-a7f3 --model "Not reported"
+
+The last explicit heartbeat is separately recorded by the heartbeat command. Agent info shows reported metadata, registration and task times, last report, heartbeat, status, and counts of actual recorded reports, sent messages and shared images. The list shows a compact model badge. Metadata is searchable by keyword/tag. No private prompts, model internals, hidden reasoning, or secret data should be logged.
+

@@ -19,3 +19,19 @@ Use AGENTS.md for the complete reporting protocol, team commands, tags, search a
 A fresh install has no project data, agents, activity, images, or focus. Local data is created under data/, and individual agent guides under agents/. Actual project files may live in a user-selected projects folder. These folders, runtime records, backups and secrets are excluded from Git. No private prompts, credentials, or personal files are necessary.
 
 The server listens on localhost only. A cooperating agent must have local terminal access and report its own truthful task summaries; this is not automatic screen or agent monitoring. The GitHub repository contains only the application, launchers, and essential instructions.
+
+## Agent metadata and visual design
+
+The interface adapts to your light/dark system appearance, with restrained frosted navigation, rounded panels and legible opaque details. It remains viewport-sized with no scrolling or pop-outs.
+
+Each agent may report its actual model, reasoning effort, provider and runtime at registration:
+
+    python floors.py init --id nova-a7f3 --name "Nova" --purpose "Design" --emoji "🎨" --project my-project --model "ACTUAL model name" --reasoning "actual effort"
+
+Inspect or correct existing metadata with:
+
+    python floors.py agent-meta --id nova-a7f3
+    python floors.py agent-meta --id nova-a7f3 --model "ACTUAL model name" --reasoning "actual effort"
+
+Leave unknown values empty or set Not reported. The app never tries to infer a model from its assignment. The compact model badge appears on agent rows; Agent info shows metadata, actual timestamps and event/message/image counts. Model metadata is searchable. The heartbeat is only recorded when explicitly reported.
+

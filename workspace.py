@@ -53,37 +53,56 @@ def decorate(row):
     row["tags"]=decode_tags(row.get("tags",[]))
     return row
 
+MODEL_FIELDS=("model","reasoning","provider","runtime")
+MODEL_LIMITS={"model":120,"reasoning":50,"provider":80,"runtime":120}
+
+def metadata_value(value,field):
+    value=" ".join((value or "").split()).strip()
+    if value.casefold() in ("not reported","unknown","unspecified",""):return ""
+    if len(value)>MODEL_LIMITS[field]:raise ValueError(f"{field} must be at most {MODEL_LIMITS[field]} characters.")
+    return value
+
+def decorate_agent(row):
+    a=decorate(row)
+    known=[a.get(k,"") for k in MODEL_FIELDS if a.get(k,"")]
+    a["tags"]=tags_for(*known,existing=a["tags"])
+    return a
+
 def migrate(c):
-    if c.execute("PRAGMA user_version").fetchone()[0]>=2:return
+    if c.execute("PRAGMA user_version").fetchone()[0]>=3:return
     c.execute("BEGIN IMMEDIATE")
     try:
-        # Another process may have completed the migration while we waited.
-        if c.execute("PRAGMA user_version").fetchone()[0]>=2:
+        version=c.execute("PRAGMA user_version").fetchone()[0]
+        if version>=3:
             c.commit();return
-        c.execute("""CREATE TABLE IF NOT EXISTS projects(
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
-            tags TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS teams(
-            id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
-            name TEXT NOT NULL, description TEXT NOT NULL,
-            tags TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS focus(
-            singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
-            ref TEXT NOT NULL, updated TEXT NOT NULL)""")
-        if c.execute("SELECT 1 FROM agents WHERE demo=0 LIMIT 1").fetchone():
-            ensure_default_project(c)
-        for table,columns in (("agents",(("project_id",f"TEXT NOT NULL DEFAULT '{DEFAULT_PROJECT}'"),("team_id","TEXT NOT NULL DEFAULT ''"),("role","TEXT NOT NULL DEFAULT ''"),("tags","TEXT NOT NULL DEFAULT '[]'"))),
-                              ("events",(("project_id",f"TEXT NOT NULL DEFAULT '{DEFAULT_PROJECT}'"),("team_id","TEXT NOT NULL DEFAULT ''"),("tags","TEXT NOT NULL DEFAULT '[]'")))):
-            existing={r[1] for r in c.execute(f"PRAGMA table_info({table})")}
-            for name,definition in columns:
-                if name not in existing:c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
-        c.execute("CREATE INDEX IF NOT EXISTS agents_project_team ON agents(project_id,team_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS events_project_team ON events(project_id,team_id,id)")
-        for a in rows(c,"SELECT * FROM agents WHERE demo=0"):
-            c.execute("UPDATE agents SET tags=? WHERE id=?",(tag_json("agent",a["id"],a["project_id"],a["team_id"],a["role"],text=a["name"]+" "+a["purpose"],existing=a["tags"]),a["id"]))
-        for e in rows(c,"SELECT e.*,a.name FROM events e JOIN agents a ON e.agent_id=a.id WHERE a.demo=0"):
-            c.execute("UPDATE events SET tags=? WHERE id=?",(tag_json(e["kind"],e["agent_id"],e["project_id"],e["team_id"],text=e["text"]+" "+e["detail"],existing=e["tags"]),e["id"]))
-        c.execute("PRAGMA user_version=2")
+        if version<2:
+            c.execute("""CREATE TABLE IF NOT EXISTS projects(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS teams(
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                name TEXT NOT NULL, description TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS focus(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
+                ref TEXT NOT NULL, updated TEXT NOT NULL)""")
+            if c.execute("SELECT 1 FROM agents WHERE demo=0 LIMIT 1").fetchone():
+                ensure_default_project(c)
+            for table,columns in (("agents",(("project_id",f"TEXT NOT NULL DEFAULT '{DEFAULT_PROJECT}'"),("team_id","TEXT NOT NULL DEFAULT ''"),("role","TEXT NOT NULL DEFAULT ''"),("tags","TEXT NOT NULL DEFAULT '[]'"))),
+                                  ("events",(("project_id",f"TEXT NOT NULL DEFAULT '{DEFAULT_PROJECT}'"),("team_id","TEXT NOT NULL DEFAULT ''"),("tags","TEXT NOT NULL DEFAULT '[]'")))):
+                existing={r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                for name,definition in columns:
+                    if name not in existing:c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            c.execute("CREATE INDEX IF NOT EXISTS agents_project_team ON agents(project_id,team_id)")
+            c.execute("CREATE INDEX IF NOT EXISTS events_project_team ON events(project_id,team_id,id)")
+            for a in rows(c,"SELECT * FROM agents WHERE demo=0"):
+                c.execute("UPDATE agents SET tags=? WHERE id=?",(tag_json("agent",a["id"],a["project_id"],a["team_id"],a["role"],text=a["name"]+" "+a["purpose"],existing=a["tags"]),a["id"]))
+            for e in rows(c,"SELECT e.*,a.name FROM events e JOIN agents a ON e.agent_id=a.id WHERE a.demo=0"):
+                c.execute("UPDATE events SET tags=? WHERE id=?",(tag_json(e["kind"],e["agent_id"],e["project_id"],e["team_id"],text=e["text"]+" "+e["detail"],existing=e["tags"]),e["id"]))
+        existing={r[1] for r in c.execute("PRAGMA table_info(agents)")}
+        for name in (*MODEL_FIELDS,"last_heartbeat"):
+            if name not in existing:c.execute(f"ALTER TABLE agents ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+        c.execute("PRAGMA user_version=3")
         c.commit()
     except Exception:
         c.rollback();raise
@@ -132,8 +151,9 @@ def all_objects(c):
     for p in projects:out.append(base_object("project",p["id"],p["name"],p["description"],p["tags"],p["id"],data=p))
     for t in teams:out.append(base_object("team",t["id"],t["name"],t["description"],t["tags"],t["project_id"],t["id"],data=t))
     for a0 in rows(c,"SELECT * FROM agents WHERE demo=0"):
-        a=decorate(a0)
-        out.append(base_object("agent",a["id"],a["name"],a["purpose"]+" · "+a["role"]+" · "+a["task"],a["tags"],a["project_id"],a["team_id"],a["id"],a))
+        a=decorate_agent(a0)
+        reported=" · ".join(a[k] for k in MODEL_FIELDS if a.get(k))
+        out.append(base_object("agent",a["id"],a["name"]," · ".join(v for v in [a["purpose"],a["role"],a["task"],reported] if v),a["tags"],a["project_id"],a["team_id"],a["id"],a))
     for e0 in rows(c,"""SELECT e.*,a.name,a.emoji,t.name AS target_name
         FROM events e JOIN agents a ON a.id=e.agent_id LEFT JOIN agents t ON t.id=e.target
         WHERE a.demo=0 ORDER BY e.id DESC"""):
@@ -221,6 +241,15 @@ def tag_object(c,target,tags):
     c.execute(f"UPDATE {table} SET tags=? WHERE id=?",(result,o["id"]))
     print("Tagged",o["ref"],", ".join(decode_tags(result)))
 
+def update_agent_metadata(c,a):
+    aid=need_id(a.id)
+    row=c.execute("SELECT * FROM agents WHERE id=? AND demo=0",(aid,)).fetchone()
+    if not row:raise ValueError("Unknown live agent.")
+    fields={field:metadata_value(getattr(a,field),field) for field in MODEL_FIELDS if getattr(a,field) is not None}
+    for field,value in fields.items():c.execute(f"UPDATE agents SET {field}=? WHERE id=?",(value,aid))
+    result=c.execute("SELECT * FROM agents WHERE id=?",(aid,)).fetchone()
+    print("Agent metadata",aid,"|"," | ".join(f"{field}: {result[field] or 'Not reported'}" for field in MODEL_FIELDS))
+
 def add_commands(sub):
     p=sub.add_parser("project",help="Create/list real projects");s=p.add_subparsers(dest="action",required=True)
     q=s.add_parser("create");q.add_argument("--id",required=True);q.add_argument("--name",required=True);q.add_argument("--description",default="");q.add_argument("--tags",default="")
@@ -229,6 +258,8 @@ def add_commands(sub):
     q=s.add_parser("create");q.add_argument("--project",required=True);q.add_argument("--id",required=True);q.add_argument("--name",required=True);q.add_argument("--description",default="");q.add_argument("--tags",default="")
     q=s.add_parser("list");q.add_argument("--project")
     q=sub.add_parser("assign",help="Move an agent into a project/team and set its role");q.add_argument("--id",required=True);q.add_argument("--project");q.add_argument("--team",help="Team ID or none");q.add_argument("--role");q.add_argument("--tags",default="")
+    q=sub.add_parser("agent-meta",help="Report or correct actual agent model, reasoning, provider and runtime");q.add_argument("--id",required=True)
+    for field in MODEL_FIELDS:q.add_argument("--"+field,help="Actual reported value; use Not reported to clear")
     q=sub.add_parser("tag",help="Tag an exact project/team/agent/event/image/message reference");q.add_argument("target");q.add_argument("--tags",required=True)
     q=sub.add_parser("search",help="Search real project/team/agent/event/image/message records");q.add_argument("query",nargs="?",default="");q.add_argument("--type",choices=TYPES);q.add_argument("--project");q.add_argument("--json",action="store_true")
     for command in ("show","reveal"):
@@ -244,6 +275,7 @@ def handle(c,a):
             for t in team_objects(c):
                 if not a.project or a.project==t["project_id"]:print(t["id"],"|",t["name"],"|",t["project_id"])
     elif a.cmd=="assign":assign(c,a)
+    elif a.cmd=="agent-meta":update_agent_metadata(c,a)
     elif a.cmd=="tag":tag_object(c,a.target,a.tags)
     elif a.cmd=="search":
         results=search_objects(c,a.query,a.type,a.project)

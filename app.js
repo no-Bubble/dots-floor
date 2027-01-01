@@ -15,6 +15,25 @@ function elapsed(ts){const n=Math.max(0,Math.floor((Date.now()-Date.parse(ts))/1
 function formatted(ts){return new Date(ts).toLocaleString()}
 function timeLabel(tag,cls,ts,prefix=""){const t=el(tag,cls,prefix+age(ts));t.dataset.age=ts;t.dataset.prefix=prefix;return t}
 function workingTimer(a){const t=el("span","working-duration","Working for "+elapsed(a.state_since||a.started));t.dataset.timer=a.state_since||a.started;return t}
+
+function reported(value){return value&&String(value).trim()?String(value):"Not reported"}
+function modelBadge(a){
+ const known=!!a.model,b=el("span","model-badge"+(known?"":" unknown"),known?a.model:"Model not reported");
+ b.setAttribute("aria-label","Agent model: "+reported(a.model));return b
+}
+function profileItem(a){
+ const fields=[
+ ["Model",reported(a.model)],["Reasoning effort",reported(a.reasoning)],["Provider",reported(a.provider)],["Runtime",reported(a.runtime)],
+ ["Role",reported(a.role)],["Status",stateInfo(a).label],["Registered",a.started?formatted(a.started):"Not reported"],
+ ["Last report",a.last_seen?formatted(a.last_seen):"Not reported"],["Last explicit heartbeat",a.last_heartbeat?formatted(a.last_heartbeat):"Not reported"],
+ ["Current task since",a.state_since?formatted(a.state_since):"Not reported"],
+ ["Reports",String(a.event_count??0)],["Messages sent",String(a.message_count??0)],["Images shared",String(a.image_count??0)],
+ ["Agent ID",a.id]
+ ];
+ if(["done","failed"].includes(getState(a))&&a.state_since)fields.splice(10,0,["Finished",formatted(a.state_since)]);
+ return {type:"profile",ref:"agent:"+a.id,title:a.name+" · Agent info",description:a.purpose,tags:a.tags||[],project_id:a.project_id,team_id:a.team_id,agent_id:a.id,data:{fields}}
+}
+
 function updateTimers(){for(const t of document.querySelectorAll("[data-age]"))t.textContent=(t.dataset.prefix||"")+age(t.dataset.age);for(const t of document.querySelectorAll("[data-timer]"))t.textContent="Working for "+elapsed(t.dataset.timer)}
 function stateIcon(key){const i=el("span","state-icon "+key,states[key]?.symbol||"");i.setAttribute("aria-hidden","true");return i}
 function status(a){const key=getState(a);return add(el("span","status "+key),stateIcon(key),el("span","",stateInfo(a).label))}
@@ -86,7 +105,7 @@ function renderNav(){
  for(const {type,data:d} of entries.slice(start,end)){
    const row=el("button","nav-row"+(type==="agent"?" state-"+getState(d):"")+(type==="agent"&&d.id===agentId?" selected":""));row.type="button";row.dataset.type=type;row.dataset.id=d.id;
    const middle=el("div","nav-middle"),end=el("div","nav-end");
-   if(type==="agent"){row.onclick=()=>pickAgent(d.id);row.setAttribute("aria-pressed",String(d.id===agentId));add(middle,el("div","nav-name",d.name),el("div","nav-description",d.role||d.purpose),el("div","nav-task",stateInfo(d).prefix+": "+d.task));end.append(status(d));if(getState(d)==="active")end.append(workingTimer(d));else end.append(timeLabel("span","",d.last_seen,"Seen "))}
+   if(type==="agent"){row.onclick=()=>pickAgent(d.id);row.setAttribute("aria-pressed",String(d.id===agentId));const meta=el("div","nav-meta-line");add(meta,modelBadge(d),el("span","nav-description",d.role||d.purpose));add(middle,el("div","nav-name",d.name),meta,el("div","nav-task",stateInfo(d).prefix+": "+d.task));end.append(status(d));if(getState(d)==="active")end.append(workingTimer(d));else end.append(timeLabel("span","",d.last_seen,"Seen "))}
    else{const matching=state.agents.filter(a=>a.project_id===(type==="project"?d.id:d.project_id)&&(type==="project"||a.team_id===d.id));row.onclick=()=>type==="project"?pickProject(d.id):pickTeam(d.id);add(middle,el("div","nav-name",d.name),el("div","nav-description",(type==="team"?"Team · ":"")+matching.length+" agents"+(d.description?" · "+d.description:"")));end.append(el("span","row-arrow","›"));const n=matching.filter(a=>getState(a)==="active").length;if(n)end.append(el("span","",n+" working"))}
    add(row,el("div","avatar "+type+"-icon",type==="agent"?d.emoji:typeIcons[type]),middle,end);fragment.append(row)
  }
@@ -102,6 +121,7 @@ function renderHeader(scope){
  if(!p){box.replaceChildren(makeHeading("▱","Choose a project","Select a project to see its agents and teams."));$("detail-tabs").hidden=true;return}
  const obj=a||t||p,heading=makeHeading(a?a.emoji:t?"◇":"▱",obj.name,a?(a.role?a.role+" · ":"")+a.purpose:obj.description||"");
  const breadcrumb=el("div","breadcrumb",[p.name,t?t.name:"",a?a.name:""].filter(Boolean).join(" / "));box.replaceChildren(breadcrumb,heading);
+ if(a){const meta=el("div","agent-meta-strip");meta.append(modelBadge(a));if(a.reasoning)meta.append(el("span","meta-caption",a.reasoning+" effort"));if(a.provider)meta.append(el("span","meta-caption",a.provider));const info=el("button","info-button","Agent info");info.type="button";info.onclick=()=>openItem(profileItem(a));meta.append(info);box.append(meta)}
  const line=tagsLine(obj);if(line)box.append(line);
  if(a){const work=el("div","current-work state-"+getState(a)),left=el("div","work-main"),right=el("div","work-end");add(left,el("div","work-label",stateInfo(a).prefix),el("div","current-task",a.task));right.append(status(a));if(getState(a)==="active")right.append(workingTimer(a));right.append(timeLabel("span","seen",a.last_seen,"Seen "));add(work,left,right);box.append(work)}
  $("detail-tabs").hidden=false;
@@ -119,6 +139,9 @@ function paginateText(body,text){
 }
 function renderItem(){
  const box=$("detail-content"),sig=JSON.stringify(["item",item,detailPage,box.clientWidth,box.clientHeight]);if(sig===lastContent)return;lastContent=sig;const d=item.data||{},view=el("div","inline-view");
+ if(item.type==="profile"&&Array.isArray(d.fields)){
+  const columns=box.clientWidth>=540?2:1,rows=capacity(box,"--info-row-h"),size=Math.max(1,rows*columns);detailPages=pages(d.fields.length,size);detailPage=Math.min(detailPage,detailPages-1);const start=detailPage*size,end=Math.min(start+size,d.fields.length),grid=el("div","info-grid "+(columns===2?"two-col":"one-col"));for(const [label,value] of d.fields.slice(start,end)){add(grid,add(el("div","info-card"),el("div","info-label",label),el("div","info-value",value)))}box.replaceChildren(grid);pagination("detail",detailPage,detailPages,d.fields.length,start,end,"fields");return
+ }
  if(item.type==="image"&&/^[a-f0-9]{32}\.(png|jpg|gif|webp)$/.test(d.image||"")){
    const frame=el("div","inline-image"),img=el("img","");img.src="/images/"+d.image;img.alt=item.title;frame.append(img);add(view,frame,el("div","inline-caption",[item.ref,d.detail,d.ts?formatted(d.ts):""].filter(Boolean).join(" · ")));box.replaceChildren(view);detailPages=1;detailPage=0;pagination("detail",0,1,1,0,1,"image");return
  }
@@ -160,6 +183,7 @@ function render(){
  if(projectId&&!state.projects.some(p=>p.id===projectId)){projectId="";teamId="";agentId="";clearSearch(false);resetDetails()}
  if(teamId&&!state.teams.some(t=>t.id===teamId&&t.project_id===projectId)){teamId="";agentId=""}
  if(agentId&&!state.agents.some(a=>a.id===agentId&&a.project_id===projectId)){agentId=""}
+ if(item?.type==="profile"){const a=state.agents.find(a=>a.id===item.agent_id);if(a)item=profileItem(a)}
  renderNav();const sc=scope();renderHeader(sc);renderContent(sc);updateTimers()
 }
 async function refresh(){

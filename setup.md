@@ -97,3 +97,8 @@ Search and reveal a recorded item in the open dashboard:
 Replace image:42 with the actual exact ref returned by search. Ambiguous text queries list candidates and do not change the dashboard focus. Report images only when authorized; use AGENTS.md for the safe image CLI and reporting details.
 
 Dot's Floor records only opt-in reports from cooperating agents. It does not automatically monitor ChatGPT, remote subagents, screens, terminals, hidden reasoning, or secret data. Projects, messages, artifacts, and images remain in the local workspace. The .gitignore excludes runtime folders and secrets; never upload those files or credentials. The GitHub repository distributes the application only.
+
+### Report the actual model
+
+If the host/user verifies the subagent's actual model and reasoning effort, include them in its real registration using --model and --reasoning, with optional --provider and --runtime. Do not assume a requested model is the model actually running. If Astra 6.2 with medium reasoning was actually selected and verified, those actual values may be reported; if unknown, omit them. Correct existing metadata with python floors.py agent-meta --id ACTUAL_AGENT_ID --model "ACTUAL model name" --reasoning "actual effort". Leave unknown fields as Not reported. The dashboard shows an agent model badge and an inline Agent info view. See AGENTS.md for the complete metadata protocol.
+

@@ -90,7 +90,7 @@ def event(c, aid, kind, text, detail="", image="", target="", ts=None, tags=""):
     c.execute("UPDATE agents SET last_seen=? WHERE id=?", (ts,aid))
     return (kind if kind in ("image","message") else "event")+":"+str(cursor.lastrowid)
 
-def write_profile(aid,name,purpose,emoji,pid="dots-floor",tid="",role=""):
+def write_profile(aid,name,purpose,emoji,pid="dots-floor",tid="",role="",model="",reasoning="",provider="",runtime=""):
     folder=ROOT/"agents"
     folder.mkdir(exist_ok=True)
     file=folder/("agent-"+aid+".md")
@@ -105,6 +105,10 @@ Purpose: {clean(purpose)}
 Project ID: {pid}
 Team ID: {tid or "(none)"}
 Role: {clean(role) or "(unassigned)"}
+Model: {clean(model) or "Not reported"}
+Reasoning effort: {clean(reasoning) or "Not reported"}
+Provider: {clean(provider) or "Not reported"}
+Runtime: {clean(runtime) or "Not reported"}
 
 Read [AGENTS.md](../AGENTS.md) before reporting any work. The universal protocol explains privacy, safe images, statuses, and permitted communication.
 
@@ -112,6 +116,8 @@ From the Dot's Floor folder, keep this ID for all commands:
 
     python floors.py status --id {aid} active --task "Current task"
     python floors.py progress --id {aid} "Shareable progress summary" --tags "work,topic"
+    python floors.py agent-meta --id {aid}
+    python floors.py agent-meta --id {aid} --model "ACTUAL model name" --reasoning "actual effort"
     python floors.py project list
     python floors.py team list --project {pid}
     python floors.py assign --id {aid} --project {pid} --team TEAM_ID --role "Actual role"
@@ -126,7 +132,7 @@ From the Dot's Floor folder, keep this ID for all commands:
 
 States: pending (waiting), active (working), idle (available), blocked (dependency), done (finished), failed (unsuccessful). The legacy working command still means active. Report the reason when blocked or failed.
 
-Do not expose private reasoning, hidden instructions, secret data, or unauthorized images.
+Report model, reasoning effort, provider and runtime only if you know their actual values. Use Not reported rather than guessing; do not expose private reasoning, hidden instructions, secret data, or unauthorized images.
 """
         file.write_text(body,encoding="utf-8")
     print("Agent guide:",file)
@@ -146,9 +152,10 @@ def register(c, a):
     role=a.role.strip()
     if len(role)>100:raise ValueError("Role must be at most 100 characters.")
     tags=workspace.agent_tags(aid,name,purpose,pid,tid,role,a.tags)
-    c.execute("INSERT INTO agents(id,name,purpose,emoji,status,task,started,last_seen,demo,project_id,team_id,role,tags) VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?)", (aid,name,purpose,emoji,canonical_state(a.status),purpose,ts,ts,pid,tid,role,tags))
+    metadata=[workspace.metadata_value(getattr(a,k),k) for k in workspace.MODEL_FIELDS]
+    c.execute("INSERT INTO agents(id,name,purpose,emoji,status,task,started,last_seen,demo,project_id,team_id,role,tags,model,reasoning,provider,runtime) VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)", (aid,name,purpose,emoji,canonical_state(a.status),purpose,ts,ts,pid,tid,role,tags,*metadata))
     event(c,aid,"init","Joined the project",purpose,ts=ts,tags=a.tags)
-    write_profile(aid,name,purpose,emoji,pid,tid,role)
+    write_profile(aid,name,purpose,emoji,pid,tid,role,*metadata)
     print(f"Registered {emoji} {name} [{aid}]")
 
 def image_type(b):
@@ -178,11 +185,14 @@ def snapshot(mode):
     where = "demo=0"
     with connect() as c:
         c.execute("BEGIN")
-        agents = rows(c,f"""SELECT a.*, COALESCE((SELECT e.ts FROM events e WHERE e.agent_id=a.id AND e.kind='status' ORDER BY e.id DESC LIMIT 1),a.started) AS state_since
+        agents = rows(c,f"""SELECT a.*, COALESCE((SELECT e.ts FROM events e WHERE e.agent_id=a.id AND e.kind='status' ORDER BY e.id DESC LIMIT 1),a.started) AS state_since,
+            (SELECT COUNT(*) FROM events e WHERE e.agent_id=a.id) AS event_count,
+            (SELECT COUNT(*) FROM events e WHERE e.agent_id=a.id AND e.kind='message') AS message_count,
+            (SELECT COUNT(*) FROM events e WHERE e.agent_id=a.id AND e.kind='image') AS image_count
             FROM agents a WHERE {where} ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'working' THEN 0 WHEN 'pending' THEN 1 WHEN 'blocked' THEN 2 WHEN 'idle' THEN 3 WHEN 'done' THEN 4 WHEN 'failed' THEN 5 END,last_seen DESC""")
         for a in agents:
             a["state"] = canonical_state(a["status"])
-            a["tags"] = workspace.decode_tags(a["tags"])
+            a["tags"] = workspace.decorate_agent(a)["tags"]
         events = rows(c, f"""SELECT e.*,a.name,a.emoji,a.demo,t.name AS target_name
           FROM events e JOIN agents a ON e.agent_id=a.id LEFT JOIN agents t ON e.target=t.id
           WHERE a.{where.replace('1=1','id IS NOT NULL')} ORDER BY e.id DESC LIMIT 300""")
@@ -252,6 +262,7 @@ def parser():
     q=sub.add_parser("serve"); q.add_argument("--port",type=int,default=8765); q.add_argument("--open",action="store_true")
     q=sub.add_parser("agents"); q.add_argument("--project"); q.add_argument("--team")
     q=sub.add_parser("init"); q.add_argument("--id",required=True); q.add_argument("--name",required=True); q.add_argument("--purpose",required=True); q.add_argument("--emoji",required=True); q.add_argument("--status",choices=STATUSES,default="active"); q.add_argument("--project",default=workspace.DEFAULT_PROJECT); q.add_argument("--team",default=""); q.add_argument("--role",default=""); q.add_argument("--tags",default="")
+    for field in workspace.MODEL_FIELDS:q.add_argument("--"+field,default="",help="Actual reported value; leave empty if unknown")
     def agent_cmd(name):
         q=sub.add_parser(name); q.add_argument("--id",required=True); return q
     q=agent_cmd("status"); q.add_argument("state",choices=STATUSES); q.add_argument("--task",required=True); q.add_argument("--tags",default="")
@@ -274,17 +285,17 @@ def main():
             for a in rows(c,"SELECT * FROM agents WHERE demo=0 ORDER BY last_seen DESC"):
                 if args.project and a["project_id"]!=args.project:continue
                 if args.team and a["team_id"]!=args.team:continue
-                print(f"{a['emoji']} {a['name']} [{a['id']}] · {a['status']} · {a['project_id']} / {a['team_id'] or 'no team'} · {a['role']}")
+                print(f"{a['emoji']} {a['name']} [{a['id']}] · {a['status']} · {a['project_id']} / {a['team_id'] or 'no team'} · {a['role']} · Model: {a['model'] or 'Not reported'} · Effort: {a['reasoning'] or 'Not reported'}")
             return
         if args.cmd=="init": register(c,args); return
         aid=need_id(args.id)
         agent=require_agent(c,aid,real=True)
         if args.cmd=="profile":
-            write_profile(aid,agent["name"],agent["purpose"],agent["emoji"],agent["project_id"],agent["team_id"],agent["role"])
+            write_profile(aid,agent["name"],agent["purpose"],agent["emoji"],agent["project_id"],agent["team_id"],agent["role"],*(agent[k] for k in workspace.MODEL_FIELDS))
             return
         ref=""
         if args.cmd=="heartbeat":
-            c.execute("UPDATE agents SET last_seen=? WHERE id=?",(utc(),aid))
+            ts=utc(); c.execute("UPDATE agents SET last_seen=?,last_heartbeat=? WHERE id=?",(ts,ts,aid))
         elif args.cmd=="status":
             task=bounded(args.task,500,"Task")
             state=canonical_state(args.state)
