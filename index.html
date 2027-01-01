@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090909">
+  <title>Dot's Floor | Projects</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Dot's Floor home"><span class="brand-mark">●</span><strong>Dot's Floor</strong></a>
+      <form class="search" id="search-form" role="search">
+        <span class="search-icon" aria-hidden="true">⌕</span>
+        <input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="Search projects, people, images, #tags…" aria-label="Search projects, agents, activity, images, or tags">
+        <button id="clear-search" type="button" class="search-clear" aria-label="Clear search" hidden>×</button>
+      </form>
+      <div class="connection"><span id="connection-dot" class="connection-dot"></span><span id="connection">Connecting</span></div>
+    </header>
+    <main>
+      <div class="mobile-view" aria-label="Dashboard view"><button type="button" class="view-btn active" data-view="projects" aria-pressed="true">Projects</button><button type="button" class="view-btn" data-view="details" aria-pressed="false">Details</button></div>
+      <section class="workspace" aria-label="Project workspace" data-view="projects">
+        <section class="project-pane panel" aria-label="Projects and agents">
+          <div class="nav-header" id="nav-header"></div>
+          <div class="nav-list" id="nav-list"></div>
+          <div class="pagination"><span id="nav-footer-text"></span><div class="page-controls" id="nav-page-controls" hidden><button type="button" id="nav-prev" aria-label="Previous projects or agents">‹</button><span id="nav-page"></span><button type="button" id="nav-next" aria-label="Next projects or agents">›</button></div></div>
+        </section>
+        <section class="inspector panel" aria-label="Selected project details">
+          <div id="detail-header" class="detail-header"></div>
+          <div class="detail-tabs" id="detail-tabs" role="tablist" aria-label="Work views" hidden>
+            <button type="button" class="detail-tab active" data-tab="activity" role="tab" aria-selected="true">Activity<span class="tab-count" id="tab-activity-count"></span></button>
+            <button type="button" class="detail-tab" data-tab="messages" role="tab" aria-selected="false">Messages<span class="tab-count" id="tab-messages-count"></span></button>
+            <button type="button" class="detail-tab" data-tab="images" role="tab" aria-selected="false">Images<span class="tab-count" id="tab-images-count"></span></button>
+          </div>
+          <div class="detail-content" id="detail-content"></div>
+          <div class="pagination"><span id="detail-footer-text"></span><div class="page-controls" id="detail-page-controls" hidden><button type="button" id="detail-prev" aria-label="Previous details page">‹</button><span id="detail-page"></span><button type="button" id="detail-next" aria-label="Next details page">›</button></div></div>
+        </section>
+      </section>
+      <footer><span><span class="footer-dot"></span> Local workspace · agent-reported updates</span><span>Private to your computer · Dot's Floor 2.0</span></footer>
+    </main>
+  </div>
+</body>
+</html>
