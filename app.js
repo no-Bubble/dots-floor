@@ -5,6 +5,44 @@ let navPage=0,detailPage=0,navPages=1,detailPages=1,navFocus=false,lastNav="",la
 let query="",searchResults=[],searchTotal=0,searchPending=false,searchSerial=0,searchTimeout;
 const states={pending:{label:"Pending",prefix:"Waiting for",symbol:""},active:{label:"Working",prefix:"Working on",symbol:""},idle:{label:"Idle",prefix:"Idle",symbol:"–"},blocked:{label:"Blocked",prefix:"Blocked by",symbol:"Ⅱ"},done:{label:"Done",prefix:"Done",symbol:"✓"},failed:{label:"Failed",prefix:"Failed",symbol:"×"}};
 const typeIcons={project:"▱",team:"◇",agent:"○",event:"↗",image:"▧",message:"↔",tags:"#",profile:"○"};
+
+let motionActive=null,motionQueue=[],passivePending=false;
+const reduceMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const motionTargets=[".nav-header",".nav-list",".detail-header",".detail-tabs",".detail-content"];
+function targetsFor(kind){if(kind==="nav-page")return [".nav-list"];if(kind==="detail-page"||kind==="tab")return [".detail-content"];if(["agent","detail","search","search-results","search-input"].includes(kind))return [".detail-header",".detail-tabs",".detail-content"];return motionTargets}
+function passiveRender(){if(motionActive){passivePending=true;updateTimers()}else render()}
+function finishMotion(current){
+ if(motionActive!==current)return;
+ motionActive=null;document.documentElement.classList.remove("floor-motion");delete document.documentElement.dataset.motion;
+ if(motionQueue.length){const next=motionQueue.splice(0);startMorph(next);return}
+ if(passivePending){passivePending=false;render()}
+}
+function startMorph(batch){
+ const apply=()=>{for(const entry of batch)entry.action()};
+ if(reduceMotion.matches||!state){apply();if(passivePending){passivePending=false;render()}return}
+ const kind=batch[batch.length-1].kind,root=document.documentElement;
+ // Live FLIP: preserve geometry without a snapshot layer that blocks input.
+ const targets=targetsFor(kind),old=new Map();for(const key of targets){const n=document.querySelector(key);if(n&&n.offsetWidth&&n.offsetHeight)old.set(key,n.getBoundingClientRect())}
+ const animations=[];const current={skipTransition(){for(const a of animations)a.cancel()}};motionActive=current;
+ root.dataset.motion=kind;apply();
+ for(const key of targets){
+  const n=document.querySelector(key);if(!n||!n.offsetWidth||!n.offsetHeight||typeof n.animate!=="function")continue;
+  const previous=old.get(key),next=n.getBoundingClientRect(),dx=previous?Math.max(-4,Math.min(4,previous.left-next.left)):0,dy=previous?Math.max(-4,Math.min(4,previous.top-next.top)):0;
+  const sx=previous?Math.max(.985,Math.min(1,previous.width/next.width)):.99,sy=previous?Math.max(.985,Math.min(1,previous.height/next.height)):.99;
+  animations.push(n.animate([{opacity:.72,transform:"translate("+dx+"px,"+dy+"px) scale("+Math.min(sx,.99)+","+Math.min(sy,.99)+")"},{opacity:1,transform:"none"}],{duration:280,easing:"cubic-bezier(.22,.72,.24,1)"}))
+ }
+ Promise.allSettled(animations.map(a=>a.finished)).then(()=>finishMotion(current))
+}
+function morph(action,kind="navigate"){
+ if(motionActive){
+  motionQueue.push({action,kind});
+  // Coalesce the next snapshot, not the state updates: rapid page clicks still count.
+  if(kind!=="search-results"&&kind!=="search-input")motionActive.skipTransition?.();return
+ }
+ startMorph([{action,kind}])
+}
+reduceMotion.addEventListener?.("change",()=>{if(reduceMotion.matches)motionActive?.skipTransition?.()});
+
 const eventIcons={init:"＋",progress:"↗",edit:"✎",image:"▧",message:"↔",status:"◉"};
 const getState=a=>a.state||(a.status==="working"?"active":a.status);
 const stateInfo=a=>states[getState(a)]||{label:"Unknown",prefix:"Current task",symbol:"?"};
@@ -34,7 +72,7 @@ function profileItem(a){
  return {type:"profile",ref:"agent:"+a.id,title:a.name+" · Agent info",description:a.purpose,tags:a.tags||[],project_id:a.project_id,team_id:a.team_id,agent_id:a.id,data:{fields}}
 }
 
-function updateTimers(){for(const t of document.querySelectorAll("[data-age]"))t.textContent=(t.dataset.prefix||"")+age(t.dataset.age);for(const t of document.querySelectorAll("[data-timer]"))t.textContent="Working for "+elapsed(t.dataset.timer)}
+function updateTimers(){for(const t of document.querySelectorAll("[data-age]")){const value=(t.dataset.prefix||"")+age(t.dataset.age);if(t.textContent!==value)t.textContent=value}for(const t of document.querySelectorAll("[data-timer]")){const value="Working for "+elapsed(t.dataset.timer);if(t.textContent!==value)t.textContent=value}}
 function stateIcon(key){const i=el("span","state-icon "+key,states[key]?.symbol||"");i.setAttribute("aria-hidden","true");return i}
 function status(a){const key=getState(a);return add(el("span","status "+key),stateIcon(key),el("span","",stateInfo(a).label))}
 function empty(symbol,title,description){return add(el("div","empty"),el("span","empty-symbol",symbol),el("strong","",title),el("p","",description))}
@@ -67,10 +105,15 @@ function eventObject(e){const kind=e.kind==="image"||e.kind==="message"?e.kind:"
 function openItem(o){item=o;detailPage=0;lastHeader="";lastContent="";render()}
 function closeItem(){item=null;detailPage=0;lastHeader="";lastContent="";render()}
 function doSearch(text){
- query=text.trim();$("clear-search").hidden=!query;clearTimeout(searchTimeout);const serial=++searchSerial;detailPage=0;lastHeader="";lastContent="";
- if(!query){searchPending=false;searchResults=[];searchTotal=0;render();return}
- searchPending=true;searchResults=[];searchTotal=0;if(matchMedia("(max-width:820px)").matches)changeView("details");else render();
- searchTimeout=setTimeout(async()=>{try{const r=await fetch("/api/search?q="+encodeURIComponent(query),{cache:"no-store"});if(!r.ok)throw Error(r.status);const data=await r.json();if(serial!==searchSerial)return;searchResults=data.results;searchTotal=data.total;searchPending=false;lastHeader="";lastContent="";render()}catch(e){if(serial===searchSerial){searchPending=false;searchResults=[];searchTotal=0;lastHeader="";lastContent="";render()}}},240)
+ const next=text.trim(),wasSearching=!!query;clearTimeout(searchTimeout);const serial=++searchSerial;$("clear-search").hidden=!next;
+ if(!next){morph(()=>{if(serial!==searchSerial)return;query="";searchPending=false;searchResults=[];searchTotal=0;detailPage=0;lastHeader="";lastContent="";render()},"search");return}
+ const begin=()=>{if(serial!==searchSerial)return;query=next;searchPending=true;detailPage=0;lastHeader="";if(!wasSearching){searchResults=[];searchTotal=0;lastContent=""}if(matchMedia("(max-width:820px)").matches&&view!=="details")changeView("details");else render()};
+ if(!wasSearching)morph(begin,"search");else if(motionActive){motionQueue.push({action:begin,kind:"search-input"})}else begin();
+ searchTimeout=setTimeout(async()=>{
+  try{const r=await fetch("/api/search?q="+encodeURIComponent(next),{cache:"no-store"});if(!r.ok)throw Error(r.status);const data=await r.json();if(serial!==searchSerial)return;
+   morph(()=>{if(serial!==searchSerial)return;query=next;searchResults=data.results;searchTotal=data.total;searchPending=false;detailPage=0;lastHeader="";lastContent="";render()},"search-results")
+  }catch(e){if(serial===searchSerial)morph(()=>{if(serial!==searchSerial)return;query=next;searchPending=false;searchResults=[];searchTotal=0;lastHeader="";lastContent="";render()},"search-results")}
+ },240)
 }
 function capacity(box,prop){const s=getComputedStyle(box),h=box.clientHeight-parseFloat(s.paddingTop||"0")-parseFloat(s.paddingBottom||"0"),r=parseFloat(s.getPropertyValue(prop));return Math.max(1,Math.floor(h/(r||67)))}
 function pages(n,k){return Math.max(1,Math.ceil(n/k))}
@@ -81,16 +124,17 @@ function pagination(prefix,page,num,n,start,end,noun){
 function tagsLine(o){
  const tags=o.tags||[];if(!tags.length)return null;
  const line=el("div","tag-line");for(const t of tags.slice(0,4)){const b=el("button","tag","#"+t);b.type="button";b.onclick=()=>{$("search").value="#"+t;doSearch("#"+t)};line.append(b)}
- if(tags.length>4){const b=el("button","tag-more","+"+(tags.length-4)+" tags");b.type="button";b.onclick=()=>openItem({type:"tags",ref:o.ref||"",title:"Tags",description:"Tags for "+(o.title||o.name||"selection"),tags:[],project_id:o.project_id||projectId,team_id:o.team_id||teamId,agent_id:agentId,data:{text:tags.map(x=>"#"+x).join(" · ")}});line.append(b)}return line
+ if(tags.length>4){const b=el("button","tag-more","+"+(tags.length-4)+" tags");b.type="button";b.onclick=()=>morph(()=>openItem({type:"tags",ref:o.ref||"",title:"Tags",description:"Tags for "+(o.title||o.name||"selection"),tags:[],project_id:o.project_id||projectId,team_id:o.team_id||teamId,agent_id:agentId,data:{text:tags.map(x=>"#"+x).join(" · ")}}),"detail");line.append(b)}return line
 }
+function orderedAgents(list){const order={active:0,pending:1,blocked:2,idle:3,done:4,failed:5};return [...list].sort((a,b)=>(order[getState(a)]??9)-(order[getState(b)]??9)||String(b.started||"").localeCompare(String(a.started||""))||a.id.localeCompare(b.id))}
 function navEntries(){
  if(!projectId)return state.projects.map(p=>({type:"project",data:p}));
- if(teamId)return state.agents.filter(a=>a.project_id===projectId&&a.team_id===teamId).map(a=>({type:"agent",data:a}));
- return [...state.teams.filter(t=>t.project_id===projectId).map(t=>({type:"team",data:t})),...state.agents.filter(a=>a.project_id===projectId&&!a.team_id).map(a=>({type:"agent",data:a}))]
+ if(teamId)return orderedAgents(state.agents.filter(a=>a.project_id===projectId&&a.team_id===teamId)).map(a=>({type:"agent",data:a}));
+ return [...state.teams.filter(t=>t.project_id===projectId).map(t=>({type:"team",data:t})),...orderedAgents(state.agents.filter(a=>a.project_id===projectId&&!a.team_id)).map(a=>({type:"agent",data:a}))]
 }
 function navTitle(){
  const p=state.projects.find(p=>p.id===projectId),t=state.teams.find(t=>t.id===teamId),box=$("nav-header"),heading=el("div","nav-heading");
- if(p){const back=el("button","nav-back",t?"‹ "+p.name:"‹ Projects");back.type="button";back.onclick=t?goProject:goProjects;heading.append(back)}
+ if(p){const back=el("button","nav-back",t?"‹ "+p.name:"‹ Projects");back.type="button";back.onclick=()=>morph(t?goProject:goProjects,"navigate");heading.append(back)}
  const title=p?(t?t.name:p.name):"Projects",agents=state.agents.filter(a=>(!p||a.project_id===p.id)&&(!t||a.team_id===t.id)),working=agents.filter(a=>getState(a)==="active").length;
  add(heading,el("h1","heading-title",title),el("p","heading-sub",p?(t?"Team · "+agents.length+" agents":state.teams.filter(x=>x.project_id===p.id).length+" teams · "+agents.length+" agents"):state.projects.length+" projects"));
  const stat=el("div","nav-stat");if(working)add(stat,stateIcon("active"),el("span","",working+" working"));box.replaceChildren(heading,stat)
@@ -99,14 +143,15 @@ function renderNav(){
  const entries=navEntries(),box=$("nav-list"),size=capacity(box,"--nav-row-h");
  if(navFocus){const index=entries.findIndex(e=>e.type==="agent"&&e.data.id===agentId);if(index>=0)navPage=Math.floor(index/size);navFocus=false}
  navPages=pages(entries.length,size);navPage=Math.min(navPage,navPages-1);const start=navPage*size,end=Math.min(start+size,entries.length);
- const sig=JSON.stringify([projectId,teamId,agentId,entries,navPage,size,state.projects.length,state.agents.map(a=>[a.id,a.project_id,a.team_id,a.status])]);if(sig===lastNav)return;lastNav=sig;navTitle();
+ const compact=entries.map(e=>{const d=e.data;return e.type==="agent"?[e.type,d.id,d.name,d.emoji,d.role,d.purpose,d.state,d.status,d.task,d.state_since,d.model]:[e.type,d.id,d.name,d.description]});
+ const sig=JSON.stringify([projectId,teamId,compact,navPage,size,state.projects.length,state.agents.map(a=>[a.id,a.project_id,a.team_id,a.status]).sort((a,b)=>a[0].localeCompare(b[0]))]);if(sig===lastNav){for(const row of box.querySelectorAll(".nav-row[data-type=agent]")){const a=state.agents.find(x=>x.id===row.dataset.id),seen=row.querySelector("[data-age]");const selected=row.dataset.id===agentId;row.classList.toggle("selected",selected);row.setAttribute("aria-pressed",String(selected));if(a&&seen)seen.dataset.age=a.last_seen}return}lastNav=sig;navTitle();
  const fragment=document.createDocumentFragment();pagination("nav",navPage,navPages,entries.length,start,end,projectId?(teamId?"agents":"items"):"projects");
  if(!entries.length)fragment.append(empty("○",projectId?"No agents here yet":"No projects yet",projectId?"Agents can register in this project or team.":"A real project can be created through the Python CLI."));
  for(const {type,data:d} of entries.slice(start,end)){
    const row=el("button","nav-row"+(type==="agent"?" state-"+getState(d):"")+(type==="agent"&&d.id===agentId?" selected":""));row.type="button";row.dataset.type=type;row.dataset.id=d.id;
    const middle=el("div","nav-middle"),end=el("div","nav-end");
-   if(type==="agent"){row.onclick=()=>pickAgent(d.id);row.setAttribute("aria-pressed",String(d.id===agentId));const meta=el("div","nav-meta-line");add(meta,modelBadge(d),el("span","nav-description",d.role||d.purpose));add(middle,el("div","nav-name",d.name),meta,el("div","nav-task",stateInfo(d).prefix+": "+d.task));end.append(status(d));if(getState(d)==="active")end.append(workingTimer(d));else end.append(timeLabel("span","",d.last_seen,"Seen "))}
-   else{const matching=state.agents.filter(a=>a.project_id===(type==="project"?d.id:d.project_id)&&(type==="project"||a.team_id===d.id));row.onclick=()=>type==="project"?pickProject(d.id):pickTeam(d.id);add(middle,el("div","nav-name",d.name),el("div","nav-description",(type==="team"?"Team · ":"")+matching.length+" agents"+(d.description?" · "+d.description:"")));end.append(el("span","row-arrow","›"));const n=matching.filter(a=>getState(a)==="active").length;if(n)end.append(el("span","",n+" working"))}
+   if(type==="agent"){row.onclick=()=>morph(()=>pickAgent(d.id),"agent");row.setAttribute("aria-pressed",String(d.id===agentId));const meta=el("div","nav-meta-line");add(meta,modelBadge(d),el("span","nav-description",d.role||d.purpose));add(middle,el("div","nav-name",d.name),meta,el("div","nav-task",stateInfo(d).prefix+": "+d.task));end.append(status(d));if(getState(d)==="active")end.append(workingTimer(d));else end.append(timeLabel("span","",d.last_seen,"Seen "))}
+   else{const matching=state.agents.filter(a=>a.project_id===(type==="project"?d.id:d.project_id)&&(type==="project"||a.team_id===d.id));row.onclick=()=>morph(()=>type==="project"?pickProject(d.id):pickTeam(d.id),"navigate");add(middle,el("div","nav-name",d.name),el("div","nav-description",(type==="team"?"Team · ":"")+matching.length+" agents"+(d.description?" · "+d.description:"")));end.append(el("span","row-arrow","›"));const n=matching.filter(a=>getState(a)==="active").length;if(n)end.append(el("span","",n+" working"))}
    add(row,el("div","avatar "+type+"-icon",type==="agent"?d.emoji:typeIcons[type]),middle,end);fragment.append(row)
  }
  box.replaceChildren(fragment)
@@ -115,13 +160,13 @@ function makeHeading(icon,title,sub){
  const heading=el("div","detail-heading"),text=el("div","detail-heading-text");add(text,el("h2","heading-title",title),el("p","heading-sub",sub||""));return add(heading,el("div","avatar",icon),text)
 }
 function renderHeader(scope){
- const p=scope.project,t=scope.team,a=scope.agent,box=$("detail-header");const sig=JSON.stringify([query,searchPending,searchTotal,item,p,t,a]);if(sig===lastHeader)return;lastHeader=sig;
+ const p=scope.project,t=scope.team,a=scope.agent,box=$("detail-header");const summary=a?[a.id,a.name,a.emoji,a.role,a.purpose,a.model,a.reasoning,a.provider,a.task,a.state,a.status,a.state_since,a.tags]:null;const itemHeader=item?[item.type,item.ref,item.title,item.description,item.tags,item.project_id,item.team_id,item.agent_id]:null;const sig=JSON.stringify([query,searchPending,searchTotal,itemHeader,p,t,summary]);if(sig===lastHeader){if(a&&!query&&!item){const seen=box.querySelector("[data-age]");if(seen)seen.dataset.age=a.last_seen}return}lastHeader=sig;
  if(query){box.replaceChildren(makeHeading("⌕","Search results",searchPending?"Searching…":searchTotal+" matching records for “"+query+"”"));$("detail-tabs").hidden=true;return}
- if(item){const back=el("button","inline-back","‹ Back");back.type="button";back.onclick=closeItem;const head=makeHeading(typeIcons[item.type]||"↗",item.title,contextName(item)||item.description||item.ref||"");const line=tagsLine(item);box.replaceChildren(back,head);if(line)box.append(line);$("detail-tabs").hidden=true;return}
+ if(item){const back=el("button","inline-back","‹ Back");back.type="button";back.onclick=()=>morph(closeItem,"detail");const head=makeHeading(typeIcons[item.type]||"↗",item.title,contextName(item)||item.description||item.ref||"");const line=tagsLine(item);box.replaceChildren(back,head);if(line)box.append(line);$("detail-tabs").hidden=true;return}
  if(!p){box.replaceChildren(makeHeading("▱","Choose a project","Select a project to see its agents and teams."));$("detail-tabs").hidden=true;return}
  const obj=a||t||p,heading=makeHeading(a?a.emoji:t?"◇":"▱",obj.name,a?(a.role?a.role+" · ":"")+a.purpose:obj.description||"");
  const breadcrumb=el("div","breadcrumb",[p.name,t?t.name:"",a?a.name:""].filter(Boolean).join(" / "));box.replaceChildren(breadcrumb,heading);
- if(a){const meta=el("div","agent-meta-strip");meta.append(modelBadge(a));if(a.reasoning)meta.append(el("span","meta-caption",a.reasoning+" effort"));if(a.provider)meta.append(el("span","meta-caption",a.provider));const info=el("button","info-button","Agent info");info.type="button";info.onclick=()=>openItem(profileItem(a));meta.append(info);box.append(meta)}
+ if(a){const meta=el("div","agent-meta-strip");meta.append(modelBadge(a));if(a.reasoning)meta.append(el("span","meta-caption",a.reasoning+" effort"));if(a.provider)meta.append(el("span","meta-caption",a.provider));const info=el("button","info-button","Agent info");info.type="button";info.onclick=()=>morph(()=>openItem(profileItem(a)),"detail");meta.append(info);box.append(meta)}
  const line=tagsLine(obj);if(line)box.append(line);
  if(a){const work=el("div","current-work state-"+getState(a)),left=el("div","work-main"),right=el("div","work-end");add(left,el("div","work-label",stateInfo(a).prefix),el("div","current-task",a.task));right.append(status(a));if(getState(a)==="active")right.append(workingTimer(a));right.append(timeLabel("span","seen",a.last_seen,"Seen "));add(work,left,right);box.append(work)}
  $("detail-tabs").hidden=false;
@@ -151,12 +196,12 @@ function renderItem(){
 }
 function renderSearch(){
  const box=$("detail-content"),size=capacity(box,"--result-row-h");detailPages=pages(searchResults.length,size);detailPage=Math.min(detailPage,detailPages-1);const start=detailPage*size,end=Math.min(start+size,searchResults.length);
- const sig=JSON.stringify(["search",query,searchPending,searchResults,detailPage,size]);if(sig===lastContent)return;lastContent=sig;
+ const sig=JSON.stringify(["search",searchPending&&searchResults.length===0,searchResults,detailPage,size]);if(sig===lastContent)return;lastContent=sig;
  const fragment=document.createDocumentFragment();
- if(searchPending)fragment.append(empty("⌕","Searching…","Looking through your local workspace."));
+ if(searchPending&&!searchResults.length)fragment.append(empty("⌕","Searching…","Looking through your local workspace."));
  else if(!searchResults.length)fragment.append(empty("⌕","Nothing found","Try a name, phrase or #tag."));
  else for(const o of searchResults.slice(start,end)){
-   const row=el("button","result-row");row.type="button";row.dataset.ref=o.ref;row.onclick=()=>reveal(o);const body=el("div","event-main");add(body,el("div","result-type",o.type+" · "+contextName(o)),el("div","event-title",o.title),el("div","result-tags",(o.tags||[]).slice(0,4).map(t=>"#"+t).join(" ")||o.description));add(row,el("div","event-icon",typeIcons[o.type]||"↗"),body,el("span","row-arrow","›"));fragment.append(row)
+   const row=el("button","result-row");row.type="button";row.dataset.ref=o.ref;row.onclick=()=>morph(()=>reveal(o),"reveal");const body=el("div","event-main");add(body,el("div","result-type",o.type+" · "+contextName(o)),el("div","event-title",o.title),el("div","result-tags",(o.tags||[]).slice(0,4).map(t=>"#"+t).join(" ")||o.description));add(row,el("div","event-icon",typeIcons[o.type]||"↗"),body,el("span","row-arrow","›"));fragment.append(row)
  }
  box.replaceChildren(fragment);pagination("detail",detailPage,detailPages,searchResults.length,start,end,"results");
  if(searchTotal>searchResults.length)$("detail-footer-text").textContent+=" · Refine to see more"
@@ -172,7 +217,7 @@ function renderContent(sc){
  if(!sc.project)fragment.append(empty("▱","Your projects","Choose a project to view its agents, teams and work."));
  else if(!collection.length)fragment.append(empty(tab==="images"?"▧":tab==="messages"?"↔":"↗",tab==="images"?"No shared images yet":tab==="messages"?"No messages yet":"No activity yet","New reports from your agents appear here."));
  else for(const e of collection.slice(start,end)){
-  const row=el("button",tab==="messages"?"message-row":"event-row");row.type="button";row.dataset.ref=eventObject(e).ref;row.onclick=()=>openItem(eventObject(e));
+  const row=el("button",tab==="messages"?"message-row":"event-row");row.type="button";row.dataset.ref=eventObject(e).ref;row.onclick=()=>morph(()=>openItem(eventObject(e)),"detail");
   const content=el("div","event-main"),by=el("div","event-byline");add(by,el("strong","",e.emoji+" "+e.name),el("span","",tab==="messages"?"→ "+(e.target_name||e.target):"· "+e.kind));add(content,by,el("div","event-title",e.text),el("div","event-desc",(e.tags||[]).slice(0,3).map(t=>"#"+t).join(" ")||e.detail||""));add(row,el("div","event-icon",eventIcons[e.kind]||"●"),content,timeLabel("time","event-time",e.ts));fragment.append(row)
  }
  box.replaceChildren(fragment);pagination("detail",detailPage,detailPages,collection.length,start,end,tab==="activity"?"events":tab)
@@ -190,18 +235,18 @@ async function refresh(){
  if(busy)return;busy=true;
  try{const r=await fetch("/api/state",{cache:"no-store"});if(!r.ok)throw Error(r.status);const data=await r.json();const sig=JSON.stringify([data.projects,data.teams,data.agents,data.events,data.images,data.focus]);state=data;connection(true);
   if(!data.focus)lastFocus=0;
-  if(data.focus&&data.focus.revision!==lastFocus){lastFocus=data.focus.revision;initial=false;reveal(data.focus.object)}
-  else if(sig!==lastData){lastData=sig;render()}else updateTimers()
+  if(data.focus&&data.focus.revision!==lastFocus){const first=initial;lastFocus=data.focus.revision;lastData=sig;initial=false;if(first)reveal(data.focus.object);else morph(()=>reveal(data.focus.object),"reveal")}
+  else if(sig!==lastData){lastData=sig;passiveRender()}else updateTimers()
  }catch(e){connection(false)}finally{busy=false}
 }
 $("search-form").onsubmit=e=>{e.preventDefault();doSearch($("search").value)};
 $("search").oninput=()=>doSearch($("search").value);
-$("clear-search").onclick=()=>clearSearch();
-for(const b of document.querySelectorAll("[data-tab]"))b.onclick=()=>{tab=b.dataset.tab;item=null;detailPage=0;lastHeader="";lastContent="";render()};
-for(const b of document.querySelectorAll(".view-btn"))b.onclick=()=>changeView(b.dataset.view);
-$("nav-prev").onclick=()=>{navPage=Math.max(0,navPage-1);render()};
-$("nav-next").onclick=()=>{navPage=Math.min(navPages-1,navPage+1);render()};
-$("detail-prev").onclick=()=>{detailPage=Math.max(0,detailPage-1);render()};
-$("detail-next").onclick=()=>{detailPage=Math.min(detailPages-1,detailPage+1);render()};
-const observer=new ResizeObserver(()=>requestAnimationFrame(render));observer.observe($("nav-list"));observer.observe($("detail-content"));
+$("clear-search").onclick=()=>morph(()=>clearSearch(),"search");
+for(const b of document.querySelectorAll("[data-tab]"))b.onclick=()=>morph(()=>{tab=b.dataset.tab;item=null;detailPage=0;lastHeader="";lastContent="";render()},"tab");
+for(const b of document.querySelectorAll(".view-btn"))b.onclick=()=>morph(()=>changeView(b.dataset.view),"view");
+$("nav-prev").onclick=()=>morph(()=>{navPage=Math.max(0,navPage-1);render()},"nav-page");
+$("nav-next").onclick=()=>morph(()=>{navPage=Math.min(navPages-1,navPage+1);render()},"nav-page");
+$("detail-prev").onclick=()=>morph(()=>{detailPage=Math.max(0,detailPage-1);render()},"detail-page");
+$("detail-next").onclick=()=>morph(()=>{detailPage=Math.min(detailPages-1,detailPage+1);render()},"detail-page");
+const observer=new ResizeObserver(()=>requestAnimationFrame(passiveRender));observer.observe($("nav-list"));observer.observe($("detail-content"));
 refresh();setInterval(refresh,2000);setInterval(updateTimers,1000);

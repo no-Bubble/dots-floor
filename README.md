@@ -22,7 +22,7 @@ The server listens on localhost only. A cooperating agent must have local termin
 
 ## Agent metadata and visual design
 
-The interface adapts to your light/dark system appearance, with restrained frosted navigation, rounded panels and legible opaque details. It remains viewport-sized with no scrolling or pop-outs.
+The interface uses neutral graphite glass, softly lit silver borders, rounded agent cards, and an inset image viewer. Navigation, agent selection, search, tabs, image reveal and pagination smoothly morph in supported browsers, with a graceful fallback and reduced-motion support. Live polling does not trigger decorative transitions. The dashboard remains viewport-sized with no scrolling or pop-outs.
 
 Each agent may report its actual model, reasoning effort, provider and runtime at registration:
 
